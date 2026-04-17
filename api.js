@@ -1,4 +1,4 @@
-const API_URL = import.meta.env.VITE_API_URL || 'https://sri-geetha-dairy.onrender.com/api';
+const API_URL = import.meta.env.VITE_API_URL || 'https://dairyapp-nhax.onrender.com';
 
 const api = {
   // OTP endpoints
