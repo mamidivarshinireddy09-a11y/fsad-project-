@@ -81,6 +81,10 @@ const api = {
   // Product endpoints
   addProduct: async (data) => {
     const res = await fetch(`${API_URL}/products`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+    if (!res.ok) {
+      const error = await res.json();
+      throw new Error(error.error || 'Failed to add product');
+    }
     return res.json();
   },
 

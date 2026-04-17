@@ -1,11 +1,14 @@
-import Product from '../models/Product.js';
+import { db } from '../config/firebase.js';
+import { collection, addDoc, getDocs, doc, deleteDoc, getDoc, setDoc } from 'firebase/firestore';
+
+const PRODUCTS_COLLECTION = 'products';
 
 export const addProduct = async (req, res) => {
   try {
     const { name, category, price, description, quantity, originalPrice, images, isSubscriptionAvailable, status } = req.body;
     const id = `PRD-${Math.random().toString(36).substr(2, 6).toUpperCase()}`;
     
-    const product = new Product({
+    const productData = {
       id,
       name,
       category,
@@ -15,41 +18,61 @@ export const addProduct = async (req, res) => {
       originalPrice: originalPrice || price,
       images: images || [],
       isSubscriptionAvailable: isSubscriptionAvailable || false,
-      status: status || 'ACTIVE'
-    });
+      status: status || 'ACTIVE',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
     
-    await product.save();
-    res.status(201).json(product);
+    await setDoc(doc(db, PRODUCTS_COLLECTION, id), productData);
+    res.status(201).json(productData);
   } catch (error) {
+    console.error('Error adding product:', error.message);
     res.status(500).json({ error: error.message });
   }
 };
 
 export const getProducts = async (req, res) => {
   try {
-    const products = await Product.find();
+    const querySnapshot = await getDocs(collection(db, PRODUCTS_COLLECTION));
+    const products = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
     res.json(products);
   } catch (error) {
+    console.error('Error fetching products:', error.message);
     res.status(500).json({ error: error.message });
   }
 };
 
 export const deleteProduct = async (req, res) => {
   try {
-    const product = await Product.findOneAndDelete({ id: req.params.id });
-    if (!product) return res.status(404).json({ error: 'Product not found' });
-    res.json({ message: 'Product deleted', product });
+    const productId = req.params.id;
+    const productRef = doc(db, PRODUCTS_COLLECTION, productId);
+    const productSnap = await getDoc(productRef);
+    
+    if (!productSnap.exists()) {
+      return res.status(404).json({ error: 'Product not found' });
+    }
+    
+    await deleteDoc(productRef);
+    res.json({ message: 'Product deleted', id: productId });
   } catch (error) {
+    console.error('Error deleting product:', error.message);
     res.status(500).json({ error: error.message });
   }
 };
 
 export const getProductById = async (req, res) => {
   try {
-    const product = await Product.findOne({ id: req.params.id });
-    if (!product) return res.status(404).json({ error: 'Product not found' });
-    res.json(product);
+    const productId = req.params.id;
+    const productRef = doc(db, PRODUCTS_COLLECTION, productId);
+    const productSnap = await getDoc(productRef);
+    
+    if (!productSnap.exists()) {
+      return res.status(404).json({ error: 'Product not found' });
+    }
+    
+    res.json({ id: productSnap.id, ...productSnap.data() });
   } catch (error) {
+    console.error('Error fetching product:', error.message);
     res.status(500).json({ error: error.message });
   }
 };

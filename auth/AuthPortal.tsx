@@ -18,21 +18,49 @@ export const CustomerAuth: React.FC = () => {
   const [message, setMessage] = useState('');
   const { setActivePortal } = useApp();
 
+  // Format Indian phone number - add +91 prefix if not already there
+  const formatIndianPhone = (input: string): string => {
+    // Remove any non-digits
+    const digits = input.replace(/\D/g, '');
+    
+    // If it starts with 91 (country code), keep as is and add +
+    if (digits.startsWith('91') && digits.length === 12) {
+      return '+' + digits;
+    }
+    
+    // If it's just 10 digits (Indian number), add +91
+    if (digits.length === 10) {
+      return '+91' + digits;
+    }
+    
+    // Return with + if it's already partially formatted
+    return digits.length > 0 ? '+' + digits : '';
+  };
+
+  // Validate Indian phone number
+  const isValidIndianPhone = (input: string): boolean => {
+    const digits = input.replace(/\D/g, '');
+    return digits.length === 10 || (digits.length === 12 && digits.startsWith('91'));
+  };
+
   // Send OTP
   const handleSendOTP = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!phone) {
-      setMessage('Please enter your phone number');
+    if (!phone || !isValidIndianPhone(phone)) {
+      setMessage('Please enter a valid 10-digit Indian phone number');
       return;
     }
     
+    const formattedPhone = formatIndianPhone(phone);
+    
     setIsLoading(true);
     try {
-      await api.post('/api/users/otp/send', { phone });
+      await api.sendOTP(formattedPhone);
       setMessage('OTP sent successfully to your phone');
+      setPhone(formattedPhone); // Store formatted version
       setRegisterStep('OTP');
     } catch (error: any) {
-      setMessage(error.response?.data?.error || 'Failed to send OTP');
+      setMessage(error.message || 'Failed to send OTP');
     } finally {
       setIsLoading(false);
     }
@@ -48,11 +76,11 @@ export const CustomerAuth: React.FC = () => {
     
     setIsLoading(true);
     try {
-      await api.post('/api/users/otp/verify', { phone, otp });
+      await api.verifyOTP(phone, otp);
       setMessage('OTP verified successfully');
       setRegisterStep('DETAILS');
     } catch (error: any) {
-      setMessage(error.response?.data?.error || 'Invalid OTP');
+      setMessage(error.message || 'Invalid OTP');
     } finally {
       setIsLoading(false);
     }
@@ -73,7 +101,7 @@ export const CustomerAuth: React.FC = () => {
     
     setIsLoading(true);
     try {
-      const response = await api.post('/api/users/register', {
+      const response = await api.register({
         phone,
         otp,
         username,
@@ -81,8 +109,8 @@ export const CustomerAuth: React.FC = () => {
         role: 'CUSTOMER'
       });
       
-      localStorage.setItem('geetha_token', response.data.token);
-      localStorage.setItem('geetha_user_CUSTOMER', JSON.stringify(response.data.user));
+      localStorage.setItem('geetha_token', response.token);
+      localStorage.setItem('geetha_user_CUSTOMER', JSON.stringify(response.user));
       
       alert('Registration successful! Welcome to Sri Geetha Dairy');
       setMode('LOGIN');
@@ -93,7 +121,7 @@ export const CustomerAuth: React.FC = () => {
       setPassword('');
       setMessage('');
     } catch (error: any) {
-      setMessage(error.response?.data?.error || 'Registration failed');
+      setMessage(error.message || 'Registration failed');
     } finally {
       setIsLoading(false);
     }
@@ -102,25 +130,31 @@ export const CustomerAuth: React.FC = () => {
   // Login with phone and password
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!phone || !password) {
-      setMessage('Please enter phone number and password');
+    if (!phone || !isValidIndianPhone(phone)) {
+      setMessage('Please enter a valid 10-digit Indian phone number');
+      return;
+    }
+    if (!password) {
+      setMessage('Please enter password');
       return;
     }
     
+    const formattedPhone = formatIndianPhone(phone);
+    
     setIsLoading(true);
     try {
-      const response = await api.post('/api/users/login', {
-        phone,
+      const response = await api.login({
+        phone: formattedPhone,
         password
       });
       
-      localStorage.setItem('geetha_token', response.data.token);
-      localStorage.setItem('geetha_user_CUSTOMER', JSON.stringify(response.data.user));
+      localStorage.setItem('geetha_token', response.token);
+      localStorage.setItem('geetha_user_CUSTOMER', JSON.stringify(response.user));
       
-      alert(`Welcome back, ${response.data.user.username}!`);
+      alert(`Welcome back, ${response.user.username}!`);
       setActivePortal('CUSTOMER');
     } catch (error: any) {
-      setMessage(error.response?.data?.error || 'Login failed');
+      setMessage(error.message || 'Login failed');
     } finally {
       setIsLoading(false);
     }
@@ -158,12 +192,16 @@ export const CustomerAuth: React.FC = () => {
               <h2 className="text-2xl font-bold text-[#3E5C76] mb-6">LOGIN</h2>
               <form onSubmit={handleLogin} className="space-y-4">
                 <div className="relative">
-                  <span className="absolute inset-y-0 left-4 flex items-center text-gray-400">📱</span>
+                  <span className="absolute inset-y-0 left-4 flex items-center text-gray-400">🇮🇳</span>
                   <input 
                     type="tel"
-                    placeholder="Phone Number"
+                    placeholder="10-digit mobile (98765 43210)"
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
+                    onChange={(e) => {
+                      const digits = e.target.value.replace(/\D/g, '');
+                      setPhone(digits.slice(0, 10)); // Limit to 10 digits
+                    }}
+                    maxLength={10}
                     required
                     className="w-full pl-12 pr-4 py-4 bg-[#F0F7FF] rounded-2xl border-none focus:ring-2 focus:ring-blue-200 outline-none"
                   />
@@ -225,12 +263,16 @@ export const CustomerAuth: React.FC = () => {
               {registerStep === 'PHONE' && (
                 <form onSubmit={handleSendOTP} className="space-y-4">
                   <div className="relative">
-                    <span className="absolute inset-y-0 left-4 flex items-center text-gray-400">📱</span>
+                    <span className="absolute inset-y-0 left-4 flex items-center text-gray-400">🇮🇳</span>
                     <input 
                       type="tel"
-                      placeholder="Phone Number"
+                      placeholder="10-digit mobile (98765 43210)"
                       value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
+                      onChange={(e) => {
+                        const digits = e.target.value.replace(/\D/g, '');
+                        setPhone(digits.slice(0, 10)); // Limit to 10 digits
+                      }}
+                      maxLength={10}
                       required
                       className="w-full pl-12 pr-4 py-4 bg-[#F0F7FF] rounded-2xl border-none focus:ring-2 focus:ring-blue-200 outline-none"
                     />

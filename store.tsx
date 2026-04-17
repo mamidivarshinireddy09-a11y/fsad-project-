@@ -513,10 +513,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (res && res.id) {
             setProducts(prev => [...prev, res]);
             alert('✅ Product added successfully!');
+          } else {
+            alert('❌ Failed to add product: Invalid response from server');
           }
         }).catch((error: any) => {
           console.error('Product creation failed:', error);
-          alert('❌ Failed to add product. Check if the backend is running and the API URL is correct.');
+          alert(`❌ Failed to add product: ${error.message || 'Unknown error occurred'}`);
         });
       },
       updateProduct: (id, u) => {

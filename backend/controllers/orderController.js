@@ -1,7 +1,9 @@
-import Order from '../models/Order.js';
-import HubInventory from '../models/HubInventory.js';
+import { db } from '../config/firebase.js';
+import { collection, addDoc, getDocs, doc, getDoc, setDoc, query, where, updateDoc } from 'firebase/firestore';
 import * as UserService from '../models/UserService.js';
-import DeliveryPartner from '../models/DeliveryPartner.js';
+
+const ORDERS_COLLECTION = 'orders';
+const INVENTORY_COLLECTION = 'hubInventory';
 
 export const placeOrder = async (req, res) => {
   try {
@@ -12,8 +14,9 @@ export const placeOrder = async (req, res) => {
     
     // Check inventory
     for (const item of items) {
-      const inv = await HubInventory.findOne({ hubId: outletId, productId: item.productId });
-      if (!inv || inv.stock < item.quantity) {
+      const invQuery = query(collection(db, INVENTORY_COLLECTION), where('hubId', '==', outletId), where('productId', '==', item.productId));
+      const invSnap = await getDocs(invQuery);
+      if (invSnap.empty || invSnap.docs[0].data().stock < item.quantity) {
         return res.status(400).json({ error: `${item.name} is out of stock` });
       }
     }
@@ -25,29 +28,20 @@ export const placeOrder = async (req, res) => {
     const hubIdString = String(outletId);
     console.log(`🔍 Searching for active delivery partner for hub: ${hubIdString}`);
     
-    // First, let's debug and see what delivery partners exist for this hub
-    const allPartnersForHub = await DeliveryPartner.find({ hubId: hubIdString });
-    console.log(`📋 Total delivery partners for hub ${hubIdString}: ${allPartnersForHub.length}`);
-    if (allPartnersForHub.length > 0) {
-      console.log(`   Partner details:`, allPartnersForHub.map(p => ({ id: p.id, status: p.status, name: p.name })));
-    }
+    const dpQuery = query(collection(db, 'deliveryPartners'), where('hubId', '==', hubIdString), where('status', '==', 'ACTIVE'));
+    const dpSnap = await getDocs(dpQuery);
     
-    const deliveryPartner = await DeliveryPartner.findOne({ 
-      hubId: hubIdString, 
-      status: 'ACTIVE' 
-    });
+    const deliveryPartner = dpSnap.empty ? null : dpSnap.docs[0].data();
     
     if (!deliveryPartner) {
       console.warn(`⚠️ WARNING: No active delivery partners found for hub: ${hubIdString}`);
-      console.log('   -> This order will be placed without a delivery partner');
-      console.log('   -> Admin needs to assign a delivery partner manually');
     } else {
       console.log(`✅ Found active delivery partner: ${deliveryPartner.id} (${deliveryPartner.name})`);
     }
     
     const assignedDeliveryPartnerId = deliveryPartner ? deliveryPartner.id : null;
     
-    const order = new Order({
+    const orderData = {
       id,
       userId,
       customerName: invoiceData?.customerName || user.name,
@@ -66,58 +60,57 @@ export const placeOrder = async (req, res) => {
       totalAmount: totalAmount || total,
       invoiceData,
       assignedDeliveryPartner: assignedDeliveryPartnerId,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
       timestamps: { ordered: new Date().toISOString() }
-    });
+    };
     
     // Deduct inventory
     for (const item of items) {
-      const inv = await HubInventory.findOne({ hubId: outletId, productId: item.productId });
-      inv.stock -= item.quantity;
-      await inv.save();
+      const invQuery = query(collection(db, INVENTORY_COLLECTION), where('hubId', '==', outletId), where('productId', '==', item.productId));
+      const invSnap = await getDocs(invQuery);
+      if (!invSnap.empty) {
+        const invDoc = invSnap.docs[0];
+        const invData = invDoc.data();
+        await updateDoc(invDoc.ref, {
+          stock: (invData.stock || 0) - item.quantity,
+          updatedAt: new Date().toISOString()
+        });
+      }
     }
     
     // Deduct from wallet if payment method is WALLET
     if (paymentMethod === 'WALLET') {
-      user.walletBalance -= (totalAmount || total);
-      await user.save();
+      await UserService.updateWallet(userId, (totalAmount || total) * -1);
     }
     
-    await order.save();
+    await setDoc(doc(db, ORDERS_COLLECTION, id), orderData);
     
-    // Convert Mongoose document to plain object
-    const orderResponse = order.toObject();
+    console.log('✅ Order created successfully:', orderData.id, 'assigned to:', orderData.assignedDeliveryPartner || 'No partner');
     
-    // Ensure the response always has an 'id' field
-    const responseData = {
-      ...orderResponse,
-      id: orderResponse.id || orderResponse._id.toString(),
-      _id: orderResponse._id
-    };
-    
-    console.log('✅ Order created successfully:', responseData.id, 'assigned to:', responseData.assignedDeliveryPartner || 'No partner');
-    console.log('   📦 SAVED ORDER DETAILS:');
-    console.log('   - assignedDeliveryPartner:', responseData.assignedDeliveryPartner);
-    console.log('   - assignedDeliveryPartner TYPE:', typeof responseData.assignedDeliveryPartner);
-    console.log('   - hubId:', responseData.hubId);
-    console.log('   - FULL OBJECT:', JSON.stringify(responseData, null, 2));
-    
-    res.status(201).json(responseData);
+    res.status(201).json(orderData);
   } catch (error) {
-    console.error('❌ Order creation failed:', error.message, error.stack);
-    res.status(500).json({ error: error.message, details: error.stack });
+    console.error('❌ Order creation failed:', error.message);
+    res.status(500).json({ error: error.message });
   }
 };
 
 export const getOrders = async (req, res) => {
   try {
     const { userId, outletId } = req.query;
-    let query = {};
-    if (userId) query.userId = userId;
-    if (outletId) query.outletId = outletId;
+    let q = collection(db, ORDERS_COLLECTION);
     
-    const orders = await Order.find(query).sort({ createdAt: -1 });
+    if (userId) {
+      q = query(collection(db, ORDERS_COLLECTION), where('userId', '==', userId));
+    } else if (outletId) {
+      q = query(collection(db, ORDERS_COLLECTION), where('outletId', '==', outletId));
+    }
+    
+    const querySnapshot = await getDocs(q);
+    const orders = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
     res.json(orders);
   } catch (error) {
+    console.error('Error fetching orders:', error.message);
     res.status(500).json({ error: error.message });
   }
 };
@@ -125,18 +118,24 @@ export const getOrders = async (req, res) => {
 export const updateOrderStatus = async (req, res) => {
   try {
     const { status, assignedDeliveryPartner } = req.body;
-    const order = await Order.findOneAndUpdate(
-      { id: req.params.id },
-      { 
-        status,
-        assignedDeliveryPartner: assignedDeliveryPartner || undefined,
-        updatedAt: new Date()
-      },
-      { new: true }
-    );
-    if (!order) return res.status(404).json({ error: 'Order not found' });
-    res.json(order);
+    const orderId = req.params.id;
+    
+    const orderRef = doc(db, ORDERS_COLLECTION, orderId);
+    const orderSnap = await getDoc(orderRef);
+    
+    if (!orderSnap.exists()) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+    
+    const update = { status, updatedAt: new Date().toISOString() };
+    if (assignedDeliveryPartner) update.assignedDeliveryPartner = assignedDeliveryPartner;
+    
+    await updateDoc(orderRef, update);
+    
+    const updated = await getDoc(orderRef);
+    res.json({ id: updated.id, ...updated.data() });
   } catch (error) {
+    console.error('Error updating order:', error.message);
     res.status(500).json({ error: error.message });
   }
 };
@@ -145,26 +144,12 @@ export const getOrderByDeliveryPartner = async (req, res) => {
   try {
     const { deliveryPartnerId } = req.params;
     console.log(`🔍 Fetching orders for delivery partner: ${deliveryPartnerId}`);
-    console.log(`   - SEARCHING FOR deliveryPartnerId TYPE: ${typeof deliveryPartnerId}`);
-    console.log(`   - QUERY OBJECT: { assignedDeliveryPartner: "${deliveryPartnerId}" }`);
     
-    // First, let's check ALL orders in the database
-    const allOrders = await Order.find({}).sort({ createdAt: -1 });
-    console.log(`   📊 TOTAL ORDERS IN DB: ${allOrders.length}`);
-    if (allOrders.length > 0) {
-      console.log(`   📋 ALL ORDERS - assignedDeliveryPartner values:`);
-      allOrders.forEach(o => {
-        console.log(`      - Order ${o.id}: assignedDeliveryPartner = "${o.assignedDeliveryPartner}" (TYPE: ${typeof o.assignedDeliveryPartner})`);
-      });
-    }
-    
-    // Now search for this specific partner
-    const orders = await Order.find({ assignedDeliveryPartner: deliveryPartnerId }).sort({ createdAt: -1 });
+    const q = query(collection(db, ORDERS_COLLECTION), where('assignedDeliveryPartner', '==', deliveryPartnerId));
+    const querySnapshot = await getDocs(q);
+    const orders = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
     
     console.log(`📦 Found ${orders.length} orders for delivery partner ${deliveryPartnerId}`);
-    if (orders.length > 0) {
-      console.log('   Orders:', orders.map(o => ({ id: o.id, status: o.status, assignedDeliveryPartner: o.assignedDeliveryPartner })));
-    }
     
     res.json(orders);
   } catch (error) {
@@ -175,10 +160,17 @@ export const getOrderByDeliveryPartner = async (req, res) => {
 
 export const getOrderById = async (req, res) => {
   try {
-    const order = await Order.findOne({ id: req.params.id });
-    if (!order) return res.status(404).json({ error: 'Order not found' });
-    res.json(order);
+    const orderId = req.params.id;
+    const orderRef = doc(db, ORDERS_COLLECTION, orderId);
+    const orderSnap = await getDoc(orderRef);
+    
+    if (!orderSnap.exists()) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+    
+    res.json({ id: orderSnap.id, ...orderSnap.data() });
   } catch (error) {
+    console.error('Error fetching order:', error.message);
     res.status(500).json({ error: error.message });
   }
 };

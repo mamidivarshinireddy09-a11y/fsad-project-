@@ -53,12 +53,13 @@ export const CustomerPortal: React.FC = () => {
   const [appliedCoupon, setAppliedCoupon] = useState<string | null>(null);
 
   const [addrForm, setAddrForm] = useState({
-    hNo: '', plotNo: '', colony: '', street: '', pincode: '', city: ''
+    plotNo: '', area: '', pincode: '', city: ''
   });
   const [isAddrSet, setIsAddrSet] = useState(false);
   const [selectedAddressLabel, setSelectedAddressLabel] = useState<string | null>(null);
   const [showAddressForm, setShowAddressForm] = useState(false);
   const [addressLabel, setAddressLabel] = useState('');
+  const [isDetectingLocation, setIsDetectingLocation] = useState(false);
 
   // Wallet Recharge Flow
   const [rechargeStep, setRechargeStep] = useState<'SELECT' | 'PAYMENT' | 'PROCESSING'>('SELECT');
@@ -73,6 +74,7 @@ export const CustomerPortal: React.FC = () => {
   // Track delivered orders for celebration message
   const [justDeliveredOrders, setJustDeliveredOrders] = useState<Set<string>>(new Set());
   const [deliveredOrdersHiding, setDeliveredOrdersHiding] = useState<Set<string>>(new Set());
+  const [areaAutocomplete, setAreaAutocomplete] = useState<any>(null);
 
   // Auto-refresh orders every 15 seconds to sync status changes from delivery partners
   useEffect(() => {
@@ -88,6 +90,53 @@ export const CustomerPortal: React.FC = () => {
     
     return () => clearInterval(interval);
   }, [user?.id, refreshOrders]);
+
+  // Initialize Google Places Autocomplete for area input
+  useEffect(() => {
+    const areaInputElement = document.getElementById('areaInput') as HTMLInputElement;
+    if (!areaInputElement || typeof (window as any).google === 'undefined') return;
+
+    try {
+      const autocomplete = new (window as any).google.maps.places.Autocomplete(areaInputElement, {
+        types: ['geocode'],
+        componentRestrictions: { country: 'IN' } // Restrict to India
+      });
+
+      areaAutocomplete?.destroy?.();
+      setAreaAutocomplete(autocomplete);
+
+      // Listen for place selection
+      autocomplete.addListener('place_changed', () => {
+        const place = autocomplete.getPlace();
+        if (!place.geometry) return;
+
+        // Extract address info
+        const addressComponents = place.address_components || [];
+        let city = '';
+        let pincode = '';
+
+        addressComponents.forEach((component: any) => {
+          if (component.types.includes('locality')) {
+            city = component.long_name;
+          }
+          if (component.types.includes('postal_code')) {
+            pincode = component.long_name;
+          }
+        });
+
+        // Update form with selected place
+        setAddrForm({
+          ...addrForm,
+          area: place.name || addrForm.area,
+          city: city || addrForm.city,
+          pincode: pincode || addrForm.pincode
+        });
+      });
+    } catch (error) {
+      console.log('Google Autocomplete setup skipped (API may not be loaded yet)');
+    }
+  }, []);
+
   const getStock = (pid: string) => {
     if (!selectedOutlet) return 0;
     return hubInventory.find(i => i.hubId === selectedOutlet.id && i.productId === pid)?.stock || 0;
@@ -134,17 +183,24 @@ export const CustomerPortal: React.FC = () => {
 
   const suggestedProducts = useMemo(() => {
     return products
-      .filter(p =>
-        (activeCategory === 'All' || p.category === activeCategory) &&
-        p.name.toLowerCase().includes(searchQuery.toLowerCase()) &&
-        !cart.find(c => c.product.id === p.id)
-      )
+      .filter(p => {
+        // Check if product matches category and search
+        const matchesFilters = (activeCategory === 'All' || p.category === activeCategory) &&
+          p.name.toLowerCase().includes(searchQuery.toLowerCase()) &&
+          !cart.find(c => c.product.id === p.id);
+        
+        // Check if product has stock at selected outlet
+        if (!matchesFilters) return false;
+        
+        // Always include the product, we'll show stock status in recommendation card
+        return true;
+      })
       .slice(0, 6);
   }, [products, cart, activeCategory, searchQuery]);
 
   if (!user) return null;
 
-  const currentDeliveryAddress = `${addrForm.hNo}, ${addrForm.plotNo}, ${addrForm.colony}, ${addrForm.street}, ${addrForm.city} - ${addrForm.pincode}`;
+  const currentDeliveryAddress = `${addrForm.plotNo}, ${addrForm.area}, ${addrForm.city} - ${addrForm.pincode}`;
 
   const handlePlaceOrder = async () => {
     if (!isAddrSet) {
@@ -195,23 +251,46 @@ export const CustomerPortal: React.FC = () => {
   };
 
   const handleSaveAddress = () => {
+    // Validation
     if (!addressLabel.trim()) {
       alert("❌ Please enter an address label (e.g., Home, Work)");
       return;
     }
+    
+    if (!addrForm.plotNo.trim()) {
+      alert("❌ Please enter house/plot number");
+      return;
+    }
+    
+    if (!addrForm.area.trim()) {
+      alert("❌ Please enter area/colony name");
+      return;
+    }
+    
+    if (!/^\d{6}$/.test(addrForm.pincode)) {
+      alert("❌ Please enter a valid 6-digit pincode");
+      return;
+    }
+    
+    if (!addrForm.city.trim()) {
+      alert("❌ Please enter city name");
+      return;
+    }
+    
     if (Object.values(addrForm).every(v => typeof v === 'string' && v.trim() !== '')) {
       addSavedAddress({
         label: addressLabel,
-        hNo: addrForm.hNo,
-        plotNo: addrForm.plotNo,
-        colony: addrForm.colony,
-        street: addrForm.street,
+        hNo: addrForm.plotNo,
+        plotNo: addrForm.area,
+        colony: addrForm.area,
+        street: '',
         pincode: addrForm.pincode,
         city: addrForm.city
       });
       alert("✅ Address saved successfully!");
       setShowAddressForm(false);
       setAddressLabel('');
+      setAddrForm({ plotNo: '', area: '', pincode: '', city: '' });
       setIsAddrSet(true);
     } else {
       alert("❌ Please fill all address fields.");
@@ -220,15 +299,108 @@ export const CustomerPortal: React.FC = () => {
 
   const handleSelectSavedAddress = (addr: SavedAddress) => {
     setAddrForm({
-      hNo: addr.hNo,
-      plotNo: addr.plotNo,
-      colony: addr.colony,
-      street: addr.street,
+      plotNo: addr.hNo || addr.plotNo,
+      area: addr.colony,
       pincode: addr.pincode,
       city: addr.city
     });
     setSelectedAddressLabel(addr.label);
     setIsAddrSet(true);
+  };
+
+  const detectLocation = async () => {
+    setIsDetectingLocation(true);
+    try {
+      // Get user's current position
+      const position = await new Promise<GeolocationCoordinates>((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => resolve(pos.coords),
+          (err) => reject(err),
+          { timeout: 10000, enableHighAccuracy: false }
+        );
+      });
+
+      // Use Google Maps Geocoding API for reverse geocoding
+      const geocoder = new (window as any).google.maps.Geocoder();
+      const latlng = {
+        lat: position.latitude,
+        lng: position.longitude
+      };
+
+      const response = await new Promise<any>((resolve, reject) => {
+        geocoder.geocode({ location: latlng }, (results: any, status: any) => {
+          if (status === 'OK' && results[0]) {
+            resolve(results[0]);
+          } else {
+            reject(new Error('Geocoding failed: ' + status));
+          }
+        });
+      });
+
+      // Extract address components from Google Maps response
+      const addressComponents = response.address_components || [];
+      
+      let plotNo = '';
+      let area = '';
+      let city = '';
+      let pincode = '';
+
+      // Extract components from address_components array
+      addressComponents.forEach((component: any) => {
+        const types = component.types || [];
+        if (types.includes('street_number')) {
+          plotNo = component.long_name;
+        }
+        if (types.includes('route')) {
+          plotNo = `${plotNo} ${component.long_name}`.trim();
+        }
+        if (types.includes('neighborhood') || types.includes('sublocality_level_1')) {
+          area = component.long_name;
+        }
+        if (types.includes('locality')) {
+          city = component.long_name;
+        }
+        if (types.includes('postal_code')) {
+          pincode = component.long_name;
+        }
+      });
+
+      // Fallback to formatted address if components not found
+      if (!area) {
+        area = response.address_components?.find((c: any) => c.types.includes('sublocality'))?.long_name || 'Unknown';
+      }
+      if (!city) {
+        city = response.address_components?.find((c: any) => c.types.includes('administrative_area_level_2'))?.long_name || 'Unknown';
+      }
+      if (!plotNo) {
+        plotNo = 'Current Location';
+      }
+
+      // Fill the form
+      setAddrForm({
+        plotNo,
+        area,
+        pincode: pincode.replace(/\D/g, '').slice(0, 6),
+        city
+      });
+
+      // Alert user about where they are
+      alert(`📍 Location detected (Google Maps)!\n\n${area}, ${city}\n\nPlease verify and adjust if needed.`);
+    } catch (error) {
+      if (error instanceof GeolocationPositionError) {
+        if (error.code === 1) {
+          alert('❌ Location permission denied. Please enable location access in browser settings.');
+        } else if (error.code === 3) {
+          alert('❌ Location request timed out. Please try again.');
+        } else {
+          alert('❌ Unable to get your location. Please enter address manually.');
+        }
+      } else {
+        alert('❌ Location detection failed. Please enter address manually.');
+      }
+    } finally {
+      setIsDetectingLocation(false);
+    }
   };
 
   const processRechargePayment = () => {
@@ -695,39 +867,66 @@ export const CustomerPortal: React.FC = () => {
                 <div className="space-y-4">
                   <h3 className="text-[10px] font-black uppercase tracking-widest text-[#3E5C76] opacity-40 ml-4">Recommended Items</h3>
                   <div className="flex gap-4 overflow-x-auto pb-4 px-2 scrollbar-hide text-black">
-                    {suggestedProducts.map(p => (
-                      <div key={p.id} className="bg-white p-5 rounded-[2.5rem] border shadow-sm min-w-[180px] flex flex-col items-center text-center animate-scale-up text-[#3E5C76]">
-                        <div className="w-24 h-24 bg-[#FBF0DF] rounded-2xl p-4 mb-4 flex items-center justify-center shadow-inner group overflow-hidden">
-                          <img src={p.images[0]} className="w-full h-full object-contain group-hover:scale-110 transition-transform duration-500" />
+                    {suggestedProducts.map(p => {
+                      const recStock = getStock(p.id);
+                      const isRecSoldOut = recStock === 0;
+                      
+                      return (
+                        <div key={p.id} className="bg-white p-5 rounded-[2.5rem] border shadow-sm min-w-[180px] flex flex-col items-center text-center animate-scale-up text-[#3E5C76] relative">
+                          {isRecSoldOut && (
+                            <div className="absolute inset-0 bg-[#3E5C76]/40 rounded-[2.5rem] backdrop-blur-sm flex items-center justify-center z-10">
+                              <div className="text-center">
+                                <p className="text-white font-black text-xs uppercase tracking-wider">Out of Stock</p>
+                              </div>
+                            </div>
+                          )}
+                          
+                          <div className="w-24 h-24 bg-[#FBF0DF] rounded-2xl p-4 mb-4 flex items-center justify-center shadow-inner group overflow-hidden">
+                            <img src={p.images[0]} className="w-full h-full object-contain group-hover:scale-110 transition-transform duration-500" />
+                          </div>
+                          <p className="text-[10px] font-black uppercase tracking-tight mb-1 text-[#3E5C76] line-clamp-1">{p.name}</p>
+                          
+                          {isRecSoldOut ? (
+                            <button disabled className="w-full py-3 bg-gray-400 text-white rounded-xl text-[9px] font-black uppercase tracking-widest shadow-lg cursor-not-allowed opacity-50">
+                              Stock Not Available
+                            </button>
+                          ) : (
+                            <button onClick={() => addToCart(p)} className="w-full py-3 bg-[#3E5C76] text-white rounded-xl text-[9px] font-black uppercase tracking-widest shadow-lg active:scale-95 transition-all hover:bg-[#2d4563]">
+                              Add ₹{p.price}
+                            </button>
+                          )}
                         </div>
-                        <p className="text-[10px] font-black uppercase tracking-tight mb-1 text-[#3E5C76] line-clamp-1">{p.name}</p>
-                        <button onClick={() => addToCart(p)} className="w-full py-3 bg-[#3E5C76] text-white rounded-xl text-[9px] font-black uppercase tracking-widest shadow-lg active:scale-95 transition-all">Add ₹{p.price}</button>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
 
                 {/* Delivery Address Form */}
-                <div className="space-y-3">
-                  <p className="text-[10px] font-black uppercase text-[#3E5C76] opacity-40 ml-4 tracking-widest">Enter Delivery Details</p>
+                <div className="space-y-4">
+                  <h3 className="text-[10px] font-black uppercase text-[#3E5C76] opacity-40 ml-4 tracking-widest">📍 Delivery Address</h3>
                   
-                  {/* Saved Addresses */}
+                  {/* Saved Addresses - Quick Select */}
                   {(user.savedAddresses || []).length > 0 && (
                     <div className="space-y-3">
-                      <p className="text-[9px] font-black uppercase text-[#3E5C76] opacity-30 ml-4 tracking-widest">Quick Select</p>
-                      <div className="grid grid-cols-1 gap-2 px-2">
+                      <p className="text-[9px] font-black uppercase text-[#3E5C76] opacity-30 ml-4 tracking-widest">⭐ Your Saved Addresses</p>
+                      <div className="grid grid-cols-1 gap-2 px-2 space-y-2">
                         {user.savedAddresses?.map(addr => (
                           <button
                             key={addr.id}
                             onClick={() => handleSelectSavedAddress(addr)}
-                            className={`p-4 rounded-xl text-left border-2 transition-all ${
+                            className={`p-4 rounded-xl text-left border-2 transition-all group ${
                               selectedAddressLabel === addr.label
-                                ? 'bg-[#3E5C76] text-white border-[#3E5C76]'
-                                : 'bg-white text-[#3E5C76] border-[#FBF0DF] hover:border-[#3E5C76]'
+                                ? 'bg-[#7BA04E]/10 text-[#3E5C76] border-[#7BA04E]'
+                                : 'bg-white text-[#3E5C76] border-[#FBF0DF] hover:border-[#3E5C76] hover:shadow-md'
                             }`}
                           >
-                            <p className="text-[10px] font-black uppercase">{addr.label}</p>
-                            <p className="text-[8px] opacity-60 mt-1">{addr.hNo}, {addr.street}, {addr.city}</p>
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex-1">
+                                <p className="text-[10px] font-black uppercase text-[#7BA04E]">{addr.label}</p>
+                                <p className="text-[8px] text-[#3E5C76] opacity-60 mt-1 leading-relaxed">{addr.hNo || addr.plotNo}, {addr.colony}, {addr.city} - {addr.pincode}</p>
+                              </div>
+                              {selectedAddressLabel === addr.label && <CheckCircle2 size={18} className="text-[#7BA04E] mt-1 flex-shrink-0" />}
+                            </div>
                           </button>
                         ))}
                       </div>
@@ -747,24 +946,115 @@ export const CustomerPortal: React.FC = () => {
                     </div>
                   ) : null}
 
-                  <div className="bg-white p-8 rounded-[2.5rem] border shadow-sm space-y-4">
-                    <div className="grid grid-cols-2 gap-4">
-                      <AddressInput label="House No" value={addrForm.hNo} onChange={(v) => setAddrForm({ ...addrForm, hNo: v })} />
-                      <AddressInput label="Plot No" value={addrForm.plotNo} onChange={(v) => setAddrForm({ ...addrForm, plotNo: v })} />
+                  <div className="bg-white p-8 rounded-[2.5rem] border shadow-sm space-y-5">
+                    {/* Address Label */}
+                    {showAddressForm && (
+                      <div className="space-y-1">
+                        <label className="text-[8px] font-black uppercase tracking-widest text-[#3E5C76] opacity-40 ml-1">📍 Address Label</label>
+                        <input
+                          type="text"
+                          placeholder="e.g., Home or Office"
+                          value={addressLabel}
+                          onChange={(e) => setAddressLabel(e.target.value)}
+                          className="w-full bg-[#FBF0DF] border-2 border-transparent focus:border-[#3E5C76] p-3 rounded-xl text-[10px] font-black outline-none transition-all text-[#3E5C76]"
+                        />
+                      </div>
+                    )}
+
+                    {/* Detect Location Button */}
+                    <button
+                      onClick={detectLocation}
+                      disabled={isDetectingLocation}
+                      className="w-full py-4 rounded-xl font-black uppercase text-[10px] tracking-widest bg-gradient-to-r from-[#3E5C76] to-[#4a6a8d] text-white hover:shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                    >
+                      {isDetectingLocation ? (
+                        <>
+                          <Loader2 size={14} className="animate-spin" />
+                          🔍 Finding Location...
+                        </>
+                      ) : (
+                        <>
+                          📍 Detect My Location
+                        </>
+                      )}
+                    </button>
+
+                    {/* Plot/House Number */}
+                    <div className="space-y-1">
+                      <label className="text-[8px] font-black uppercase tracking-widest text-[#3E5C76] opacity-40 ml-1">🏠 House/Plot Number *</label>
+                      <input
+                        type="text"
+                        placeholder="e.g., 42-A or Flat 501"
+                        value={addrForm.plotNo}
+                        onChange={(e) => setAddrForm({ ...addrForm, plotNo: e.target.value })}
+                        maxLength={30}
+                        className="w-full bg-[#FBF0DF] border-2 border-transparent focus:border-[#3E5C76] p-3 rounded-xl text-[10px] font-black outline-none transition-all text-[#3E5C76]"
+                      />
+                      <p className="text-[7px] text-[#3E5C76] opacity-40 ml-1">{addrForm.plotNo.length}/30</p>
                     </div>
-                    <AddressInput label="Colony" value={addrForm.colony} onChange={(v) => setAddrForm({ ...addrForm, colony: v })} />
-                    <AddressInput label="Street Name" value={addrForm.street} onChange={(v) => setAddrForm({ ...addrForm, street: v })} />
-                    <div className="grid grid-cols-2 gap-4">
-                      <AddressInput label="Pincode" value={addrForm.pincode} onChange={(v) => setAddrForm({ ...addrForm, pincode: v })} />
-                      <AddressInput label="City" value={addrForm.city} onChange={(v) => setAddrForm({ ...addrForm, city: v })} />
+
+                    {/* Area/Colony */}
+                    <div className="space-y-1">
+                      <label className="text-[8px] font-black uppercase tracking-widest text-[#3E5C76] opacity-40 ml-1">🏘️ Area/Colony Name * (with Google autocomplete)</label>
+                      <input
+                        id="areaInput"
+                        type="text"
+                        placeholder="e.g., Jubilee Hills or Koramangala"
+                        value={addrForm.area}
+                        onChange={(e) => setAddrForm({ ...addrForm, area: e.target.value })}
+                        maxLength={40}
+                        className="w-full bg-[#FBF0DF] border-2 border-transparent focus:border-[#3E5C76] p-3 rounded-xl text-[10px] font-black outline-none transition-all text-[#3E5C76]"
+                      />
+                      <p className="text-[7px] text-[#3E5C76] opacity-40 ml-1">{addrForm.area.length}/40 (Start typing for suggestions)</p>
+                    </div>
+
+                    {/* Pincode */}
+                    <div className="space-y-1">
+                      <label className="text-[8px] font-black uppercase tracking-widest text-[#3E5C76] opacity-40 ml-1">📮 Pincode (6 digits) *</label>
+                      <input
+                        type="text"
+                        placeholder="e.g., 500001"
+                        value={addrForm.pincode}
+                        onChange={(e) => {
+                          const val = e.target.value.replace(/\D/g, '').slice(0, 6);
+                          setAddrForm({ ...addrForm, pincode: val });
+                        }}
+                        maxLength={6}
+                        className={`w-full bg-[#FBF0DF] border-2 ${addrForm.pincode.length === 6 ? 'border-[#7BA04E]' : 'border-transparent'} focus:border-[#3E5C76] p-3 rounded-xl text-[10px] font-black outline-none transition-all text-[#3E5C76]`}
+                      />
+                      <p className={`text-[7px] ml-1 ${addrForm.pincode.length === 6 ? 'text-[#7BA04E] font-bold' : 'text-[#3E5C76] opacity-40'}`}>
+                        {addrForm.pincode.length}/6 {addrForm.pincode.length === 6 && '✓ Valid'}
+                      </p>
+                    </div>
+
+                    {/* City */}
+                    <div className="space-y-1">
+                      <label className="text-[8px] font-black uppercase tracking-widest text-[#3E5C76] opacity-40 ml-1">🌆 City Name *</label>
+                      <input
+                        type="text"
+                        placeholder="e.g., Hyderabad"
+                        value={addrForm.city}
+                        onChange={(e) => setAddrForm({ ...addrForm, city: e.target.value })}
+                        maxLength={30}
+                        className="w-full bg-[#FBF0DF] border-2 border-transparent focus:border-[#3E5C76] p-3 rounded-xl text-[10px] font-black outline-none transition-all text-[#3E5C76]"
+                      />
+                      <p className="text-[7px] text-[#3E5C76] opacity-40 ml-1">{addrForm.city.length}/30</p>
+                    </div>
+
+                    {/* Info Message */}
+                    <div className="bg-[#FBF0DF] border-l-4 border-[#E8A76F] p-3 rounded-lg space-y-1">
+                      <p className="text-[8px] font-black uppercase tracking-widest text-[#3E5C76]">ℹ️ What We Need</p>
+                      <p className="text-[7px] text-[#3E5C76] opacity-70 leading-relaxed">Just your house/plot number, area name, pincode & city. That's enough for delivery! 🚚</p>
                     </div>
                     
-                    <div className="flex gap-2">
+                    {/* Buttons */}
+                    <div className="flex gap-2 pt-2">
                       {showAddressForm ? (
                         <>
                           <button
                             onClick={handleSaveAddress}
-                            className="flex-1 py-4 rounded-xl font-black uppercase text-[10px] tracking-widest bg-[#7BA04E] text-white hover:bg-[#6a8a43] transition-all"
+                            className="flex-1 py-4 rounded-xl font-black uppercase text-[10px] tracking-widest bg-[#7BA04E] text-white hover:bg-[#6a8a43] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                            disabled={!addrForm.plotNo.trim() || !addrForm.area.trim() || !/^\d{6}$/.test(addrForm.pincode) || !addrForm.city.trim() || !addressLabel.trim()}
                           >
                             💾 Save Address
                           </button>
@@ -783,20 +1073,24 @@ export const CustomerPortal: React.FC = () => {
                           <button
                             onClick={() => {
                               if (Object.values(addrForm).every(v => typeof v === 'string' && v.trim() !== '')) {
+                                if (!/^\d{6}$/.test(addrForm.pincode)) {
+                                  alert("❌ Please enter a valid 6-digit pincode");
+                                  return;
+                                }
                                 setIsAddrSet(true);
                               } else {
-                                alert("Please fill all address fields.");
+                                alert("❌ Please fill all address fields.");
                               }
                             }}
                             className={`flex-1 py-4 rounded-xl font-black uppercase text-[10px] tracking-widest transition-all ${isAddrSet ? 'bg-[#7BA04E] text-white' : 'bg-[#3E5C76] text-white'}`}
                           >
-                            {isAddrSet ? '✓ Address Set' : 'Set Delivery Location'}
+                            {isAddrSet ? '✓ Address Set' : '📍 Set Delivery Location'}
                           </button>
                           <button
                             onClick={() => setShowAddressForm(true)}
                             className="flex-1 py-4 rounded-xl font-black uppercase text-[10px] tracking-widest bg-[#3E5C76] text-white hover:bg-[#4a6a8d] transition-all"
                           >
-                            💾 Save & Use
+                            ➕ Add New
                           </button>
                         </>
                       )}
@@ -1037,7 +1331,7 @@ export const CustomerPortal: React.FC = () => {
 
                 {/* SERVICE & SUPPORT */}
                 <Section title="Service & Support">
-                  <ProfileItem label="Our Impact" onClick={() => alert('We support local dairy farmers 🥛')} />
+                  <ProfileItem label="Our Impact" onClick={() => window.open('https://www.srigeethadairy.com', '_blank')} />
 
                   {/* Raise Complaint */}
                   <div className="bg-white p-4 rounded-2xl shadow-sm mt-4">
@@ -1157,19 +1451,95 @@ export const CustomerPortal: React.FC = () => {
 
                 {accountTab === 'ADDRESSES' && (
                   <div className="space-y-6">
-                    <button
-                      onClick={() => {
-                        const label = prompt("Address Label (Home/Work)?");
-                        if (label) {
-                          addSavedAddress({
-                            label, hNo: '123', plotNo: 'A', colony: 'Park', street: 'Main', pincode: '560001', city: 'Bangalore'
-                          });
-                        }
-                      }}
-                      className="w-full py-5 bg-black text-white rounded-[2rem] font-black uppercase text-[10px] tracking-widest flex items-center justify-center gap-3"
-                    >
-                      <Plus size={16} /> Add New Address
-                    </button>
+                    {!showAddressForm ? (
+                      <button
+                        onClick={() => setShowAddressForm(true)}
+                        className="w-full py-5 bg-black text-white rounded-[2rem] font-black uppercase text-[10px] tracking-widest flex items-center justify-center gap-3"
+                      >
+                        <Plus size={16} /> Add New Address
+                      </button>
+                    ) : (
+                      <div className="bg-white p-6 rounded-[2.5rem] border shadow-sm space-y-4">
+                        <div className="flex items-center justify-between mb-4">
+                          <h4 className="text-sm font-black uppercase text-black">Add New Address</h4>
+                          <button onClick={() => setShowAddressForm(false)} className="text-black opacity-40 hover:opacity-100"><X size={20} /></button>
+                        </div>
+                        
+                        <div>
+                          <label className="text-[10px] font-black uppercase text-black opacity-50">Address Label</label>
+                          <input
+                            type="text"
+                            value={addressLabel}
+                            onChange={(e) => setAddressLabel(e.target.value)}
+                            placeholder="e.g., Home, Work, Parents"
+                            className="w-full mt-2 p-3 border border-gray-200 rounded-lg text-sm"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="text-[10px] font-black uppercase text-black opacity-50">House/Plot Number</label>
+                          <input
+                            type="text"
+                            value={addrForm.plotNo}
+                            onChange={(e) => setAddrForm({ ...addrForm, plotNo: e.target.value })}
+                            placeholder="e.g., 123-A"
+                            className="w-full mt-2 p-3 border border-gray-200 rounded-lg text-sm"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="text-[10px] font-black uppercase text-black opacity-50">Area/Colony</label>
+                          <input
+                            type="text"
+                            id="areaInput"
+                            value={addrForm.area}
+                            onChange={(e) => setAddrForm({ ...addrForm, area: e.target.value })}
+                            placeholder="e.g., Jubilee Hills"
+                            className="w-full mt-2 p-3 border border-gray-200 rounded-lg text-sm"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <label className="text-[10px] font-black uppercase text-black opacity-50">City</label>
+                            <input
+                              type="text"
+                              value={addrForm.city}
+                              onChange={(e) => setAddrForm({ ...addrForm, city: e.target.value })}
+                              placeholder="e.g., Hyderabad"
+                              className="w-full mt-2 p-3 border border-gray-200 rounded-lg text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-black uppercase text-black opacity-50">Pincode</label>
+                            <input
+                              type="text"
+                              value={addrForm.pincode}
+                              onChange={(e) => setAddrForm({ ...addrForm, pincode: e.target.value })}
+                              placeholder="e.g., 500001"
+                              maxLength="6"
+                              className="w-full mt-2 p-3 border border-gray-200 rounded-lg text-sm"
+                            />
+                          </div>
+                        </div>
+
+                        <button
+                          onClick={detectLocation}
+                          disabled={isDetectingLocation}
+                          className="w-full py-3 border-2 border-dashed border-gray-300 rounded-lg text-[10px] font-black uppercase text-gray-600 flex items-center justify-center gap-2 hover:border-gray-400"
+                        >
+                          {isDetectingLocation ? <Loader2 size={14} className="animate-spin" /> : <MapPin size={14} />}
+                          {isDetectingLocation ? 'Detecting...' : 'Auto Detect Location'}
+                        </button>
+
+                        <button
+                          onClick={handleSaveAddress}
+                          className="w-full py-4 bg-black text-white rounded-xl font-black uppercase text-[10px] tracking-widest"
+                        >
+                          Save Address
+                        </button>
+                      </div>
+                    )}
 
                     <div className="space-y-4">
                       {(user.savedAddresses || []).length === 0 ? (
@@ -1656,18 +2026,6 @@ Total: ₹${order.invoiceData?.total}
 };
 
 // Subcomponents
-const AddressInput = ({ label, value, onChange }: any) => (
-  <div className="space-y-1">
-    <label className="text-[8px] font-black uppercase tracking-widest text-[#3E5C76] opacity-40 ml-1">{label}</label>
-    <input
-      type="text"
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      className="w-full bg-[#FBF0DF] border-2 border-transparent focus:border-[#3E5C76] p-3 rounded-xl text-[10px] font-black outline-none transition-all text-[#3E5C76]"
-      placeholder={`Enter ${label}...`}
-    />
-  </div>
-);
 
 const InfoRow = ({ label, value }: any) => (
   <div className="flex justify-between items-center py-4 border-b border-[#FBF0DF] last:border-0">

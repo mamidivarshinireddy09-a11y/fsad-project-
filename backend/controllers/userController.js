@@ -123,25 +123,34 @@ export const register = async (req, res) => {
   }
 };
 
-// Login with phone and password
+// Login with phone or email and password
 export const login = async (req, res) => {
   try {
-    const { phone, password } = req.body;
+    const { phone, password, email } = req.body;
     
-    if (!phone || !password) {
-      return res.status(400).json({ error: 'Phone and password are required' });
+    // Check if either phone or email is provided
+    if ((!phone && !email) || !password) {
+      return res.status(400).json({ error: 'Phone/Email and password are required' });
     }
     
-    // Find user by phone
-    const user = await UserService.getUserByPhone(phone);
-    if (!user) {
-      return res.status(401).json({ error: 'Invalid phone or password' });
+    // Find user by phone or email
+    let user;
+    if (email) {
+      user = await UserService.getUserByEmail(email);
+      if (!user) {
+        return res.status(401).json({ error: 'Invalid email or password' });
+      }
+    } else if (phone) {
+      user = await UserService.getUserByPhone(phone);
+      if (!user) {
+        return res.status(401).json({ error: 'Invalid phone or password' });
+      }
     }
     
     // Verify password
     const isValidPassword = await bcrypt.compare(password, user.password);
     if (!isValidPassword) {
-      return res.status(401).json({ error: 'Invalid phone or password' });
+      return res.status(401).json({ error: 'Invalid phone/email or password' });
     }
     
     // Update last login
@@ -152,7 +161,8 @@ export const login = async (req, res) => {
       id: user.id, 
       phone: user.phone, 
       username: user.username,
-      role: user.role 
+      role: user.role,
+      email: user.email
     });
     
     res.json({ 
@@ -160,6 +170,7 @@ export const login = async (req, res) => {
       user: {
         id: user.id,
         phone: user.phone,
+        email: user.email,
         username: user.username,
         role: user.role,
         name: user.name,

@@ -34,9 +34,17 @@ const Products = () => {
   const handleAddProduct = (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.name || !form.price) {
-      alert("Please fill required fields");
+      alert("❌ Please fill all required fields (Name and Price)");
       return;
     }
+    if (form.price <= 0) {
+      alert("❌ Price must be greater than 0");
+      return;
+    }
+    
+    console.log('📦 Adding product with', images.length, 'images');
+    alert(`⏳ Adding product with ${images.length} image(s)... Please wait.`);
+    
     addProduct({
       name: form.name,
       price: Number(form.price),
@@ -48,28 +56,57 @@ const Products = () => {
       images: images.map(img => img.base64),
       status: 'ACTIVE'
     });
+    
     setForm({ name: "", price: 0, originalPrice: 0, category: "", quantity: "", description: "", isSubscriptionAvailable: false });
     setImages([]);
     setShowForm(false);
-    setTimeout(loadProducts, 500);
+    setTimeout(loadProducts, 1000);
   };
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []) as File[];
+    const MAX_FILE_SIZE = 500 * 1024; // 500KB max per image
+    const MAX_IMAGES = 3; // Max 3 images per product
+    
+    if (images.length >= MAX_IMAGES) {
+      alert(`❌ Maximum ${MAX_IMAGES} images allowed per product`);
+      e.target.value = '';
+      return;
+    }
+    
     files.forEach((file: File) => {
       if (file.type.startsWith('image/')) {
+        if (file.size > MAX_FILE_SIZE) {
+          alert(`❌ Image "${file.name}" is too large (${(file.size / 1024).toFixed(2)}KB). Maximum 500KB allowed. Please compress the image.`);
+          return;
+        }
+        
+        if (images.length + files.length > MAX_IMAGES) {
+          alert(`❌ Too many images. Maximum ${MAX_IMAGES} images allowed.`);
+          return;
+        }
+        
         const reader = new FileReader();
         reader.onload = (event) => {
           const base64 = event.target?.result as string;
-          setImages(prev => [...prev, {
-            id: Date.now().toString() + Math.random(),
-            base64,
-            name: file.name
-          }]);
+          setImages(prev => {
+            if (prev.length >= MAX_IMAGES) {
+              alert(`❌ Maximum ${MAX_IMAGES} images reached`);
+              return prev;
+            }
+            return [...prev, {
+              id: Date.now().toString() + Math.random(),
+              base64,
+              name: file.name
+            }];
+          });
+        };
+        reader.onerror = () => {
+          alert(`❌ Failed to read image file "${file.name}"`);
         };
         reader.readAsDataURL(file);
       } else {
-        alert('Please select image files only');
+        alert(`❌ Please select image files only (${file.name} is ${file.type})`);
       }
     });
     // Reset input so same file can be selected again

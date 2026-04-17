@@ -52,6 +52,20 @@ export const getUserByUsername = async (username) => {
   }
 };
 
+// Get user by email (for admin login)
+export const getUserByEmail = async (email) => {
+  try {
+    const q = query(collection(db, USERS_COLLECTION), where('email', '==', email));
+    const querySnapshot = await getDocs(q);
+    if (querySnapshot.empty) return null;
+    const doc = querySnapshot.docs[0];
+    return { id: doc.id, ...doc.data() };
+  } catch (error) {
+    console.error('Error fetching user by email:', error);
+    throw error;
+  }
+};
+
 // Create new user
 export const createUser = async (userData) => {
   try {
